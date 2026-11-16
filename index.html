@@ -208,18 +208,12 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
       <select id="sStrukW"><option value="58">Lebar struk 58 mm</option><option value="78">Lebar struk 78 mm</option></select>
     </div>
     <div class="window">
-      <div class="window-title">🔒 PIN</div>
-      <div id="pinInfo" style="font-size:.85rem;margin-bottom:8px"></div>
-      <button class="btn btn-small" onclick="pinChange()" style="width:100%;margin-bottom:8px">Buat / Ubah PIN</button>
-      <button class="btn btn-small btn-outline" onclick="pinOff()" style="width:100%;margin-bottom:8px">Nonaktifkan PIN</button>
-      <button class="btn btn-small btn-outline" onclick="pinLockNow()" style="width:100%">🔒 Kunci sekarang</button>
-    </div>
-    <div class="window">
       <div class="window-title">💾 Backup Data</div>
       <div id="backupInfo" style="font-size:.85rem;margin-bottom:8px"></div>
-      <button class="btn btn-small" onclick="exportData()" style="width:100%;margin-bottom:8px">⬇️ Export Backup</button>
+      <button class="btn btn-small" onclick="shareBackup()" style="width:100%;margin-bottom:8px">📤 Backup via Bagikan (pilih Drive / folder)</button>
+      <button class="btn btn-small btn-outline" onclick="exportData()" style="width:100%;margin-bottom:8px">⬇️ Export ke Downloads</button>
       <button class="btn btn-small btn-outline" onclick="document.getElementById('importInput').click()" style="width:100%">⬆️ Import Backup</button>
-      <input type="file" id="importInput" accept="application/json,.json" style="display:none" onchange="importData(this)">
+      <input type="file" id="importInput" accept="application/json,text/plain,.json,.txt" style="display:none" onchange="importData(this)">
     </div>
   </div>
   <div class="settings-footer">
@@ -237,6 +231,20 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
     <input id="pin2" type="password" inputmode="numeric" maxlength="6" autocomplete="off" placeholder="Ulangi PIN baru" style="display:none">
     <div id="pinErr" style="color:#c2185b;font-size:.8rem;min-height:1.1em;margin-bottom:8px"></div>
     <div style="display:flex;gap:8px"><button class="btn btn-outline" onclick="closePin()">Batal</button><button class="btn" onclick="submitPin()">OK</button></div>
+  </div>
+</div>
+
+<div id="lunasModal" style="display:none;position:fixed;inset:0;z-index:500;background:rgba(0,0,0,.45);align-items:center;justify-content:center;padding:20px">
+  <div class="window" style="width:100%;max-width:340px;margin:0">
+    <div class="window-title">💰 Lunasi Nota</div>
+    <div id="lunasMsg" style="font-size:.9rem;margin-bottom:12px"></div>
+    <div style="display:flex;gap:8px;margin-bottom:8px">
+      <button class="btn btn-small" onclick="doLunas('cash')">Cash</button>
+      <button class="btn btn-small" onclick="doLunas('transfer')">Transfer</button>
+      <button class="btn btn-small" onclick="doLunas('qris')">QRIS</button>
+    </div>
+    <button id="lunasSkip" class="btn btn-small btn-outline" onclick="skipLunas()" style="width:100%;margin-bottom:8px;display:none">Ambil dulu, bayar nanti</button>
+    <button class="btn btn-small btn-outline" onclick="closeLunas()" style="width:100%">Batal</button>
   </div>
 </div>
 
@@ -403,14 +411,41 @@ function renderToday(){
   const chip=(l,v,c)=>'<div style="flex:1;background:#fff;border-radius:12px;padding:8px 6px;text-align:center;box-shadow:0 2px 8px rgba(255,143,171,.15)"><div style="font-size:.68rem;color:#888">'+l+'</div><div style="font-weight:700;color:'+c+';font-size:.92rem">'+v+'</div></div>';
   $('todayBar').innerHTML=chip('Nota hari ini',cnt,'#c2185b')+chip('Kas masuk hari ini',rp(kas),'#2e7d32')+chip('Total piutang',rp(hut),'#e65100');
 }
+let lunasCtx=null;
+function sisaOf(n){const t=totalOf(n);return Math.max(0,t-paidOf(n,t));}
 function quickBtn(n){
-  const id=esc(n.id);
-  if(n.status==='batal'||n.status==='diambil')return '';
-  if(n.status==='siap')return ' <button class="btn btn-small btn-outline" onclick="event.stopPropagation();setStatus(\''+id+'\',\'diambil\')">📦 Diambil</button>';
-  return ' <button class="btn btn-small" style="background:#43a047" onclick="event.stopPropagation();setSiap(\''+id+'\')">✅ Siap</button>';
+  if(n.status==='batal')return '';
+  const id=esc(n.id);let b='';
+  if(sisaOf(n)>0)b+=' <button class="btn btn-small" style="background:#fb8c00" onclick="event.stopPropagation();lunasi(\''+id+'\')">💰 Lunasi</button>';
+  if(n.status==='siap')b+=' <button class="btn btn-small btn-outline" onclick="event.stopPropagation();setStatus(\''+id+'\',\'diambil\')">📦 Diambil</button>';
+  else if(n.status!=='diambil')b+=' <button class="btn btn-small" style="background:#43a047" onclick="event.stopPropagation();setSiap(\''+id+'\')">✅ Siap</button>';
+  return b;
 }
-function setStatus(id,st){
+function lunasi(id,ambil){
   const n=notas.find(x=>x.id===id);if(!n)return;
+  const r=sisaOf(n);
+  if(r<=0){if(ambil)setStatus(id,'diambil',true);return;}
+  lunasCtx={id,ambil:!!ambil};
+  $('lunasMsg').textContent=ambil?'Sisa '+rp(r)+' belum lunas. Lunasi sekarang?':(n.nama||'Pelanggan')+' - sisa '+rp(r)+'. Pilih metode pembayaran:';
+  $('lunasSkip').style.display=ambil?'':'none';
+  $('lunasModal').style.display='flex';
+}
+function closeLunas(){$('lunasModal').style.display='none';lunasCtx=null;}
+function skipLunas(){const c=lunasCtx;closeLunas();if(c)setStatus(c.id,'diambil',true);}
+function doLunas(metode){
+  if(!lunasCtx)return;
+  const n=notas.find(x=>x.id===lunasCtx.id);
+  if(!n){closeLunas();return;}
+  const i=notas.indexOf(n),snap=JSON.stringify(n),t=totalOf(n),r=sisaOf(n);
+  n.pays=paysOf(n).map(x=>({...x})).concat([{tgl:today(),jml:r,metode}]);
+  n.payAmount=t;n.payStatus='lunas';n.payMethod=metode;
+  if(lunasCtx.ambil)n.status='diambil';
+  if(!saveNotas()){notas[i]=JSON.parse(snap);return;}
+  closeLunas();renderList();
+}
+function setStatus(id,st,force){
+  const n=notas.find(x=>x.id===id);if(!n)return;
+  if(st==='diambil'&&!force&&sisaOf(n)>0){lunasi(id,true);return;}
   const old=n.status;n.status=st;
   if(!saveNotas()){n.status=old;return;}
   renderList();
@@ -772,6 +807,18 @@ function deleteNota(){
   closeEditor();renderList();
 }
 
+async function shareBackup(){
+  const data=JSON.stringify({v:1,notas,settings,exps}),nm='backup-nota-laundry-'+today();
+  const mk=(n,t)=>new File([data],n,{type:t});
+  try{
+    let f=mk(nm+'.json','application/json');
+    const can=x=>!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[x]}));
+    if(!can(f))f=mk(nm+'.json.txt','text/plain');
+    if(!can(f)){alert('Perangkat ini tidak mendukung menu Bagikan untuk file. Pakai Export Backup biasa.');return;}
+    await navigator.share({files:[f],title:f.name,text:'Backup Nota Laundry '+today()+' ('+notas.length+' nota)'});
+    lsSet(LB,new Date().toISOString());showBackupInfo();checkBackup();
+  }catch(e){if(e&&e.name!=='AbortError')alert('Gagal membagikan backup: '+(e.message||e));}
+}
 function showBackupInfo(){
   const l=lsGet(LB);
   $('backupInfo').textContent=notas.length+' nota tersimpan. '+(l?'Backup terakhir: '+new Date(l).toLocaleString('id-ID'):'Belum pernah backup.');
@@ -1244,12 +1291,6 @@ document.getElementById('tanggal').value=today();
   const os=openSettings,orp=openReport;
   openSettings=function(){document.getElementById('settings').classList.add('active');try{os();}catch(e){alert('Setting gagal dimuat: '+e.message);}};
   openReport=function(){document.getElementById('report').classList.add('active');try{orp();}catch(e){alert('Laporan gagal dimuat: '+e.message);}};
-})();
-(function(){
-  ['openReport','deleteNota','batalNota'].forEach(n=>{const f=window[n];window[n]=function(){const a=arguments,t=this;needPin(()=>f.apply(t,a));};});
-  const os=window.openSettings;
-  window.openSettings=function(){const a=arguments,t=this;needPin(()=>{os.apply(t,a);updatePinInfo();});};
-  ['pin0','pin1','pin2'].forEach(id=>$(id).addEventListener('keydown',e=>{if(e.key==='Enter')submitPin();}));
 })();
 window.addEventListener('afterprint',()=>{document.body.classList.remove('pr');setPage(false);});
 $('editor').addEventListener('input',()=>{editorDirty=true;});
