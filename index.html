@@ -210,7 +210,8 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
     <div class="window">
       <div class="window-title">💾 Backup Data</div>
       <div id="backupInfo" style="font-size:.85rem;margin-bottom:8px"></div>
-      <button class="btn btn-small" onclick="shareBackup()" style="width:100%;margin-bottom:8px">📤 Backup via Bagikan (pilih Drive / folder)</button>
+      <button class="btn btn-small" onclick="shareBackup(true)" style="width:100%;margin-bottom:8px">📤 Bagikan Backup (lengkap, dengan foto)</button>
+      <button class="btn btn-small btn-outline" onclick="shareBackup(false)" style="width:100%;margin-bottom:8px">📤 Bagikan tanpa foto (file kecil)</button>
       <button class="btn btn-small btn-outline" onclick="exportData()" style="width:100%;margin-bottom:8px">⬇️ Export ke Downloads</button>
       <button class="btn btn-small btn-outline" onclick="document.getElementById('importInput').click()" style="width:100%">⬆️ Import Backup</button>
       <input type="file" id="importInput" accept="application/json,text/plain,.json,.txt" style="display:none" onchange="importData(this)">
@@ -807,17 +808,22 @@ function deleteNota(){
   closeEditor();renderList();
 }
 
-async function shareBackup(){
-  const data=JSON.stringify({v:1,notas,settings,exps}),nm='backup-nota-laundry-'+today();
+async function shareBackup(foto){
+  const src=foto===false?notas.map(n=>Object.assign({},n,{photo:''})):notas;
+  const data=JSON.stringify({v:1,notas:src,settings,exps}),nm='backup-nota-laundry-'+today()+(foto===false?'-tanpa-foto':'');
   const mk=(n,t)=>new File([data],n,{type:t});
+  const kb=Math.round(data.length/1024)+' KB';
   try{
     let f=mk(nm+'.json','application/json');
     const can=x=>!!(navigator.share&&navigator.canShare&&navigator.canShare({files:[x]}));
     if(!can(f))f=mk(nm+'.json.txt','text/plain');
-    if(!can(f)){alert('Perangkat ini tidak mendukung menu Bagikan untuk file. Pakai Export Backup biasa.');return;}
+    if(!can(f)){alert('Perangkat ini tidak mendukung menu Bagikan untuk file. Pakai Export ke Downloads.');return;}
     await navigator.share({files:[f],title:f.name,text:'Backup Nota Laundry '+today()+' ('+notas.length+' nota)'});
     lsSet(LB,new Date().toISOString());showBackupInfo();checkBackup();
-  }catch(e){if(e&&e.name!=='AbortError')alert('Gagal membagikan backup: '+(e.message||e));}
+  }catch(e){
+    if(e&&e.name==='AbortError')return;
+    if(confirm('Bagikan gagal ('+(e&&e.name||'error')+': '+(e&&e.message||e)+'; ukuran '+kb+').\n\nSimpan ke Downloads saja sekarang?'))exportData();
+  }
 }
 function showBackupInfo(){
   const l=lsGet(LB);
@@ -1187,6 +1193,36 @@ function showStruk(id){
   $('notaPaper').innerHTML=`<div style="width:${settings.strukW||78}mm;max-width:100%;margin:0 auto;font:12px/1.4 monospace;color:#000;background:#fff;padding:8px 6px">${h}</div>`;
   $('digitalNota').classList.add('active');
 }
+// --- Cetak Bluetooth langsung (Web Bluetooth, BLE) ---
+const _bt={dev:null,ch:null};
+const BT_SV=[0x18f0,'49535343-fe7d-4ae5-8fa9-9fafd205e455','e7810a71-73ae-499d-8c15-faa9aef0c3f2'];
+async function btConnect(){
+  if(!navigator.bluetooth)throw new Error('Web Bluetooth tidak tersedia. Pakai Chrome Android lewat HTTPS.');
+  if(!_bt.dev){
+    _bt.dev=await navigator.bluetooth.requestDevice({filters:[{namePrefix:'RPP'}],optionalServices:BT_SV});
+    _bt.dev.addEventListener('gattserverdisconnected',()=>{_bt.ch=null;});
+  }
+  if(_bt.ch&&_bt.dev.gatt.connected)return;
+  const srv=await _bt.dev.gatt.connect();
+  for(const u of BT_SV){
+    try{
+      const sv=await srv.getPrimaryService(u);
+      for(const c of await sv.getCharacteristics()){
+        if(c.properties.write||c.properties.writeWithoutResponse){_bt.ch=c;return;}
+      }
+    }catch(e){}
+  }
+  throw new Error('Karakteristik tulis printer tidak ditemukan');
+}
+async function btSend(data){
+  try{await btConnect();}catch(e){if(e.name==='NotFoundError')throw e;_bt.ch=null;await btConnect();}
+  const ch=_bt.ch,sl=ms=>new Promise(r=>setTimeout(r,ms));
+  for(let i=0;i<data.length;i+=100){
+    const part=data.slice(i,i+100);
+    if(ch.properties.writeWithoutResponse)await ch.writeValueWithoutResponse(part);else await ch.writeValue(part);
+    await sl(25);
+  }
+}
 function printBT(){
   const n=notas.find(x=>x.id===viewId);if(!n)return;
   const cols=(settings.strukW||78)<=60?32:48,out=[];
@@ -1201,9 +1237,8 @@ function printBT(){
     else if(x.k==='l')wrap(x.a,cols).forEach(r=>push(r+'\n'));
     else{let a=asc(x.a);const b=asc(x.b);if(a.length>cols-b.length-1)a=a.slice(0,Math.max(1,cols-b.length-1));push(a+' '.repeat(Math.max(1,cols-a.length-b.length))+b+'\n');}
   });
-  push('\x1bE\x00\n\n\n\x1dV\x42\x00');
-  let bin='';out.forEach(v=>{bin+=String.fromCharCode(v);});
-  location.href='intent:base64,'+btoa(bin)+'#Intent;scheme=rawbt;package=ru.a402d.rawbtprinter;end;';
+  push('\x1bE\x00\n\n\n\n\x1dV\x42\x00');
+  btSend(new Uint8Array(out)).catch(e=>{if(e.name!=='NotFoundError')alert('Gagal cetak: '+e.message);});
 }
 
 function openSettings(){
