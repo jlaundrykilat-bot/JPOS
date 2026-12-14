@@ -210,6 +210,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
     <div class="window">
       <div class="window-title">💾 Backup Data</div>
       <div id="backupInfo" style="font-size:.85rem;margin-bottom:8px"></div>
+      <div id="storInfo" style="font-size:.78rem;color:#555;margin-bottom:10px"></div>
       <button class="btn btn-small" onclick="shareBackup(true)" style="width:100%;margin-bottom:8px">📤 Bagikan Backup (lengkap, dengan foto)</button>
       <button class="btn btn-small btn-outline" onclick="shareBackup(false)" style="width:100%;margin-bottom:8px">📤 Bagikan tanpa foto (file kecil)</button>
       <button class="btn btn-small btn-outline" onclick="exportData()" style="width:100%;margin-bottom:8px">⬇️ Export ke Downloads</button>
@@ -320,7 +321,7 @@ let estManual=false,viewMode='nota';
 const EXP_KEY='nota_expenses_v1';
 let exps=load(EXP_KEY,[]);
 if(!Array.isArray(exps))exps=[];
-function saveExps(){try{localStorage.setItem(EXP_KEY,JSON.stringify(exps));return true;}catch(e){alert('Penyimpanan penuh! Export backup dulu.');return false;}}
+function saveExps(){if(!useLS){persistQueue();return true;}try{localStorage.setItem(EXP_KEY,JSON.stringify(exps));return true;}catch(e){alert('Penyimpanan penuh! Export backup dulu.');return false;}}
 const ymd=d=>new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10);
 function paysOf(n){
   if(Array.isArray(n.pays))return n.pays;
@@ -334,8 +335,88 @@ function syncPays(old,p,metode){
   return arr;
 }
 
-function saveNotas(){try{localStorage.setItem(STORAGE_KEY,JSON.stringify(notas));return true;}catch(e){alert('Penyimpanan penuh! Export backup lalu hapus nota lama.');return false;}}
-function saveSettingsData(){try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch(e){alert('Gagal menyimpan setting: '+e.message);}}
+let useLS=true,idbDb=null,dbCache={n:{},p:{},s:'',e:''},dbChain=Promise.resolve();
+const DBN='nota_laundry_db';
+function idbOpen(){
+  return new Promise((res,rej)=>{
+    if(!window.indexedDB)return rej(new Error('IndexedDB tidak tersedia'));
+    const t=setTimeout(()=>rej(new Error('IndexedDB tidak merespons')),4000);
+    const r=indexedDB.open(DBN,1);
+    r.onupgradeneeded=()=>{const d=r.result;['notas','photos','kv'].forEach(n=>{if(!d.objectStoreNames.contains(n))d.createObjectStore(n,n==='notas'?{keyPath:'id'}:undefined);});};
+    r.onsuccess=()=>{clearTimeout(t);res(r.result);};
+    r.onerror=()=>{clearTimeout(t);rej(r.error);};
+    r.onblocked=()=>{clearTimeout(t);rej(new Error('IndexedDB terblokir'));};
+  });
+}
+function idbAll(db,store){
+  return new Promise((res,rej)=>{
+    const out={},c=db.transaction(store,'readonly').objectStore(store).openCursor();
+    c.onsuccess=()=>{const cur=c.result;if(cur){out[cur.key]=cur.value;cur.continue();}else res(out);};
+    c.onerror=()=>rej(c.error);
+  });
+}
+const snapN=n=>{const o=Object.assign({},n),ph=o.photo;delete o.photo;o.hasPhoto=!!ph;return o;};
+function primeCache(){
+  dbCache={n:{},p:{},s:JSON.stringify(settings),e:JSON.stringify(exps)};
+  notas.forEach(n=>{dbCache.n[n.id]=JSON.stringify(snapN(n));if(n.photo)dbCache.p[n.id]=n.photo;});
+}
+function persistNow(){
+  const db=idbDb;if(!db)return Promise.resolve();
+  const ops=[],nn={},pp={};
+  notas.forEach(n=>{
+    const sn=snapN(n),sj=JSON.stringify(sn);nn[n.id]=1;
+    if(dbCache.n[n.id]!==sj)ops.push(['notas','put',sn,undefined,()=>{dbCache.n[n.id]=sj;}]);
+    if(n.photo){pp[n.id]=1;if(dbCache.p[n.id]!==n.photo)ops.push(['photos','put',n.photo,n.id,()=>{dbCache.p[n.id]=n.photo;}]);}
+  });
+  Object.keys(dbCache.n).forEach(id=>{if(!nn[id])ops.push(['notas','delete',id,undefined,()=>{delete dbCache.n[id];}]);});
+  Object.keys(dbCache.p).forEach(id=>{if(!pp[id])ops.push(['photos','delete',id,undefined,()=>{delete dbCache.p[id];}]);});
+  const sj=JSON.stringify(settings);if(sj!==dbCache.s)ops.push(['kv','put',JSON.parse(sj),'settings',()=>{dbCache.s=sj;}]);
+  const ej=JSON.stringify(exps);if(ej!==dbCache.e)ops.push(['kv','put',JSON.parse(ej),'exps',()=>{dbCache.e=ej;}]);
+  if(!ops.length)return Promise.resolve();
+  return new Promise((res,rej)=>{
+    const tx=db.transaction(['notas','photos','kv'],'readwrite');
+    ops.forEach(o=>{const st=tx.objectStore(o[0]);if(o[1]==='put'){if(o[3]!==undefined)st.put(o[2],o[3]);else st.put(o[2]);}else st.delete(o[2]);});
+    tx.oncomplete=()=>{ops.forEach(o=>o[4]());res();};
+    tx.onerror=()=>rej(tx.error);
+    tx.onabort=()=>rej(tx.error||new Error('transaksi dibatalkan'));
+  });
+}
+function persistQueue(){
+  dbChain=dbChain.then(persistNow).catch(e=>{alert('Gagal menyimpan ke penyimpanan perangkat: '+((e&&e.message)||e)+'\nSegera Export Backup.');});
+}
+async function bootDB(){
+  try{
+    idbDb=await idbOpen();
+    const kv=await idbAll(idbDb,'kv');
+    if(kv.meta&&kv.meta.migrated){
+      const ns=await idbAll(idbDb,'notas'),ps=await idbAll(idbDb,'photos');
+      notas=Object.keys(ns).map(id=>{const o=Object.assign({},ns[id]);delete o.hasPhoto;o.photo=ps[id]||'';return o;});
+      if(kv.settings)settings=Object.assign({},DEF,kv.settings);
+      if(!Array.isArray(settings.tariffs))settings.tariffs=[];
+      if(!Array.isArray(settings.layananList))settings.layananList=DEF.layananList;
+      exps=Array.isArray(kv.exps)?kv.exps:[];
+      primeCache();
+    }else{
+      dbCache={n:{},p:{},s:'',e:''};
+      await persistNow();
+      await new Promise((res,rej)=>{const tx=idbDb.transaction('kv','readwrite');tx.objectStore('kv').put({migrated:true,at:Date.now(),dari:'localStorage'},'meta');tx.oncomplete=res;tx.onerror=()=>rej(tx.error);});
+    }
+    useLS=false;
+  }catch(e){useLS=true;idbDb=null;console.warn('IndexedDB gagal, memakai localStorage:',e);}
+}
+async function updateStorInfo(){
+  const el=$('storInfo');if(!el)return;
+  let sz=0;notas.forEach(n=>{sz+=JSON.stringify(snapN(n)).length+(n.photo?n.photo.length:0);});
+  const f=v=>v>=1073741824?(v/1073741824).toFixed(1).replace('.',',')+' GB':(v/1048576).toFixed(1).replace('.',',')+' MB';
+  let t='Penyimpanan: '+(useLS?'localStorage (terbatas ±5 MB)':'IndexedDB')+' · '+notas.length+' nota · data ±'+f(sz)+' · '+notas.filter(n=>n.photo).length+' foto';
+  try{
+    if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();t+='\nBrowser: terpakai '+f(e.usage||0)+' dari ±'+f(e.quota||0);}
+    if(navigator.storage&&navigator.storage.persisted)t+='\nPermanen: '+((await navigator.storage.persisted())?'ya':'belum (browser bisa menghapus bila memori penuh)');
+  }catch(e){}
+  el.style.whiteSpace='pre-line';el.textContent=t;
+}
+function saveNotas(){if(!useLS){persistQueue();return true;}try{localStorage.setItem(STORAGE_KEY,JSON.stringify(notas));return true;}catch(e){alert('Penyimpanan penuh! Export backup lalu hapus nota lama.');return false;}}
+function saveSettingsData(){if(!useLS){persistQueue();return;}try{localStorage.setItem(SETTINGS_KEY,JSON.stringify(settings));}catch(e){alert('Gagal menyimpan setting: '+e.message);}}
 
 function updateDatalist(){
   const dl=document.getElementById('jenisList');
@@ -825,7 +906,7 @@ async function shareBackup(foto){
     if(confirm('Bagikan gagal ('+(e&&e.name||'error')+': '+(e&&e.message||e)+'; ukuran '+kb+').\n\nSimpan ke Downloads saja sekarang?'))exportData();
   }
 }
-function showBackupInfo(){
+function showBackupInfo(){updateStorInfo();
   const l=lsGet(LB);
   $('backupInfo').textContent=notas.length+' nota tersimpan. '+(l?'Backup terakhir: '+new Date(l).toLocaleString('id-ID'):'Belum pernah backup.');
 }
@@ -1347,7 +1428,7 @@ document.getElementById('tanggal').value=today();
 })();
 window.addEventListener('afterprint',()=>{document.body.classList.remove('pr');setPage(false);});
 $('editor').addEventListener('input',()=>{editorDirty=true;});
-[updateDatalist,renderLogo,renderList,()=>{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}].forEach(f=>{try{f();}catch(e){console.error(e);}});
+bootDB().then(()=>{[updateDatalist,renderLogo,renderList,()=>{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}].forEach(f=>{try{f();}catch(e){console.error(e);}});});
 </script>
 <script>if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(e){console.warn('SW gagal',e);});});}</script>
 </body>
