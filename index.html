@@ -102,7 +102,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
   </div>
   <div id="todayBar" style="display:flex;gap:8px;margin:0 0 10px"></div>
   <div id="backupWarn" class="pay-info" style="display:none;background:#fff3cd;color:#856404;margin:0 0 10px;cursor:pointer" onclick="openSettings()"></div>
-  <div style="display:flex;gap:8px"><input id="q" placeholder="🔍 Cari nama / HP" oninput="renderList()"><select id="fil" onchange="renderList()" style="width:46%"><option value="all">Semua</option><option value="aktif">Belum diambil</option><option value="belumlunas">Belum lunas</option><option value="diambil">Sudah diambil</option><option value="lama">Lewat 7 hari</option></select></div>
+  <div style="display:flex;gap:8px"><input id="q" placeholder="🔍 Cari nama / HP / no. nota" oninput="renderList()"><select id="fil" onchange="renderList()" style="width:46%"><option value="all">Semua</option><option value="aktif">Belum diambil</option><option value="belumlunas">Belum lunas</option><option value="diambil">Sudah diambil</option><option value="lama">Lewat 7 hari</option></select></div>
   <div id="list" class="list"></div>
   <div id="empty" class="empty">Belum ada nota~<br>Tap tombol + di bawah ya</div>
   <button class="fab" onclick="newNota()">+</button>
@@ -211,6 +211,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
       <div class="window-title">💾 Backup Data</div>
       <div id="backupInfo" style="font-size:.85rem;margin-bottom:8px"></div>
       <div id="storInfo" style="font-size:.78rem;color:#555;margin-bottom:10px"></div>
+      <button class="btn btn-small btn-outline" onclick="cekData()" style="width:100%;margin-bottom:8px">🩺 Periksa Data</button>
       <button class="btn btn-small" onclick="shareBackup(true)" style="width:100%;margin-bottom:8px">📤 Bagikan Backup (lengkap, dengan foto)</button>
       <button class="btn btn-small btn-outline" onclick="shareBackup(false)" style="width:100%;margin-bottom:8px">📤 Bagikan tanpa foto (file kecil)</button>
       <button class="btn btn-small btn-outline" onclick="exportData()" style="width:100%;margin-bottom:8px">⬇️ Export ke Downloads</button>
@@ -236,6 +237,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
   </div>
 </div>
 
+<div id="updBar" style="display:none;position:fixed;top:0;left:0;right:0;z-index:600;background:#1e4b8f;color:#fff;padding:10px 14px;text-align:center;font-size:.9rem;cursor:pointer" onclick="applyUpdate()">🔄 Versi baru tersedia. Ketuk untuk memperbarui <span onclick="event.stopPropagation();this.parentElement.style.display='none'" style="float:right;padding:0 6px">✕</span></div>
 <div id="lunasModal" style="display:none;position:fixed;inset:0;z-index:500;background:rgba(0,0,0,.45);align-items:center;justify-content:center;padding:20px">
   <div class="window" style="width:100%;max-width:340px;margin:0">
     <div class="window-title">💰 Lunasi Nota</div>
@@ -404,11 +406,42 @@ async function bootDB(){
     useLS=false;
   }catch(e){useLS=true;idbDb=null;console.warn('IndexedDB gagal, memakai localStorage:',e);}
 }
+const APP_VER='2026-12-15.1';
+let lastUpd=0;
+async function checkUpdate(force){
+  if(!navigator.onLine||!/^https?:$/.test(location.protocol))return;
+  if(!force&&Date.now()-lastUpd<1800000)return;
+  lastUpd=Date.now();
+  try{
+    const r=await fetch(location.href.split('#')[0].split('?')[0],{cache:'no-store'});
+    if(!r.ok)return;
+    const m=/const APP_VER='([^']+)'/.exec(await r.text());
+    if(m&&m[1]!==APP_VER)$('updBar').style.display='block';
+  }catch(e){}
+}
+async function applyUpdate(){
+  if(editorDirty&&!confirm('Ada perubahan nota yang belum disimpan. Tetap perbarui?'))return;
+  try{await fetch(location.href.split('#')[0].split('?')[0],{cache:'reload'});}catch(e){}
+  location.reload();
+}
+function cekData(){
+  const P=[],lbl=n=>(n.nama||'tanpa nama')+' #'+(n.no||n.id);
+  const add=(m,l)=>{if(l.length)P.push('• '+m+' ('+l.length+'): '+l.slice(0,5).join(', ')+(l.length>5?' …':''));};
+  const sum=n=>paysOf(n).reduce((x,p)=>x+p.jml,0),ak=notas.filter(aktif);
+  const seen={},dup=[];notas.forEach(n=>{if(n.no){if(seen[n.no])dup.push(lbl(n));seen[n.no]=1;}});
+  add('Nomor nota ganda',dup);
+  add('Tanpa nama dan tanpa item',notas.filter(n=>!(n.nama||'').trim()&&!(n.items||[]).length).map(lbl));
+  add('Tercatat lunas tapi pembayaran kurang',ak.filter(n=>n.payStatus==='lunas'&&sum(n)<totalOf(n)).map(lbl));
+  add('Pembayaran cukup tapi belum berstatus lunas',ak.filter(n=>n.payStatus!=='lunas'&&totalOf(n)>0&&sum(n)>=totalOf(n)).map(lbl));
+  add('Estimasi lebih awal dari tanggal masuk',notas.filter(n=>n.estimasi&&n.tanggal&&n.estimasi<n.tanggal).map(lbl));
+  add('Ada item berharga 0',ak.filter(n=>(n.items||[]).some(i=>!(parseFloat(i.harga)>0))).map(lbl));
+  alert(P.length?'Ditemukan:\n\n'+P.join('\n')+'\n\nBuka nota terkait untuk memeriksanya.':'Data bersih ✓ ('+notas.length+' nota diperiksa)');
+}
 async function updateStorInfo(){
   const el=$('storInfo');if(!el)return;
   let sz=0;notas.forEach(n=>{sz+=JSON.stringify(snapN(n)).length+(n.photo?n.photo.length:0);});
   const f=v=>v>=1073741824?(v/1073741824).toFixed(1).replace('.',',')+' GB':(v/1048576).toFixed(1).replace('.',',')+' MB';
-  let t='Penyimpanan: '+(useLS?'localStorage (terbatas ±5 MB)':'IndexedDB')+' · '+notas.length+' nota · data ±'+f(sz)+' · '+notas.filter(n=>n.photo).length+' foto';
+  let t='Versi aplikasi: '+APP_VER+'\nPenyimpanan: '+(useLS?'localStorage (terbatas ±5 MB)':'IndexedDB')+' · '+notas.length+' nota · data ±'+f(sz)+' · '+notas.filter(n=>n.photo).length+' foto';
   try{
     if(navigator.storage&&navigator.storage.estimate){const e=await navigator.storage.estimate();t+='\nBrowser: terpakai '+f(e.usage||0)+' dari ±'+f(e.quota||0);}
     if(navigator.storage&&navigator.storage.persisted)t+='\nPermanen: '+((await navigator.storage.persisted())?'ya':'belum (browser bisa menghapus bila memori penuh)');
@@ -448,7 +481,7 @@ function renderList(){
   const q=($('q').value||'').toLowerCase(),f=$('fil').value;
   const sorted=[...notas].sort((a,b)=>new Date(b.tanggal||0)-new Date(a.tanggal||0)||(b.no||0)-(a.no||0)).filter(n=>{
     const t=totalOf(n),paid=paidOf(n,t);
-    if(q&&!((n.nama||'')+' '+(n.hp||'')).toLowerCase().includes(q))return false;
+    if(q&&!((n.nama||'')+' '+(n.hp||'')+' '+notaNoOf(n)+' '+(n.no||'')).toLowerCase().includes(q))return false;
     if(f==='aktif')return n.status!=='diambil'&&aktif(n);
     if(f==='belumlunas')return paid<t&&aktif(n);
     if(f==='diambil')return n.status==='diambil';
@@ -1428,7 +1461,9 @@ document.getElementById('tanggal').value=today();
 })();
 window.addEventListener('afterprint',()=>{document.body.classList.remove('pr');setPage(false);});
 $('editor').addEventListener('input',()=>{editorDirty=true;});
-bootDB().then(()=>{[updateDatalist,renderLogo,renderList,()=>{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}].forEach(f=>{try{f();}catch(e){console.error(e);}});});
+bootDB().then(()=>{[updateDatalist,renderLogo,renderList,()=>{if(navigator.storage&&navigator.storage.persist)navigator.storage.persist();}].forEach(f=>{try{f();}catch(e){console.error(e);}});checkUpdate(true);});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)checkUpdate();});
+window.addEventListener('online',()=>checkUpdate());
 </script>
 <script>if('serviceWorker' in navigator&&/^https?:$/.test(location.protocol)){window.addEventListener('load',function(){navigator.serviceWorker.register('sw.js').catch(function(e){console.warn('SW gagal',e);});});}</script>
 </body>
