@@ -162,6 +162,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
       </div>
       <textarea id="catatan" placeholder="Catatan khusus..." rows="2"></textarea>
     </div>
+    <div class="window" id="logWin" style="display:none"><div class="window-title">🕘 Riwayat Ubah</div><div id="logList" style="font-size:.8rem;line-height:1.55"></div></div>
   </div>
   <div class="editor-footer">
     <button class="btn btn-outline" onclick="cancelEditor()">Tutup</button>
@@ -212,6 +213,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
       <div id="backupInfo" style="font-size:.85rem;margin-bottom:8px"></div>
       <div id="storInfo" style="font-size:.78rem;color:#555;margin-bottom:10px"></div>
       <button class="btn btn-small btn-outline" onclick="cekData()" style="width:100%;margin-bottom:8px">🩺 Periksa Data</button>
+      <button class="btn btn-small btn-outline" onclick="jejakHapus()" style="width:100%;margin-bottom:8px">🕘 Jejak Penghapusan</button>
       <button class="btn btn-small" onclick="shareBackup(true)" style="width:100%;margin-bottom:8px">📤 Bagikan Backup (lengkap, dengan foto)</button>
       <button class="btn btn-small btn-outline" onclick="shareBackup(false)" style="width:100%;margin-bottom:8px">📤 Bagikan tanpa foto (file kecil)</button>
       <button class="btn btn-small btn-outline" onclick="exportData()" style="width:100%;margin-bottom:8px">⬇️ Export ke Downloads</button>
@@ -238,6 +240,19 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
 </div>
 
 <div id="updBar" style="display:none;position:fixed;top:0;left:0;right:0;z-index:600;background:#1e4b8f;color:#fff;padding:10px 14px;text-align:center;font-size:.9rem;cursor:pointer" onclick="applyUpdate()">🔄 Versi baru tersedia. Ketuk untuk memperbarui <span onclick="event.stopPropagation();this.parentElement.style.display='none'" style="float:right;padding:0 6px">✕</span></div>
+<div id="tutupModal" style="display:none;position:fixed;inset:0;z-index:500;background:rgba(0,0,0,.45);align-items:flex-start;justify-content:center;padding:20px;overflow:auto">
+  <div class="window" style="width:100%;max-width:380px;margin:0">
+    <div class="window-title">💵 Tutup Kas Harian</div>
+    <label class="fl">Tanggal</label><input id="tkTgl" type="date" onchange="refreshTutup(true)">
+    <label class="fl">Modal awal di laci (Rp)</label><input id="tkModal" type="number" min="0" inputmode="numeric" oninput="refreshTutup()">
+    <div id="tkInfo" class="pay-info" style="margin:0 0 10px"></div>
+    <label class="fl">Uang cash di laci sekarang, hitung fisik (Rp)</label><input id="tkFisik" type="number" min="0" inputmode="numeric" oninput="refreshTutup()">
+    <label class="fl">Uang yang ditinggal untuk modal besok (opsional, Rp)</label><input id="tkTinggal" type="number" min="0" inputmode="numeric">
+    <label class="fl">Catatan</label><input id="tkCat" placeholder="mis. selisih karena kembalian">
+    <div id="tkRiwayat" style="font-size:.78rem;color:#555;margin:6px 0 10px"></div>
+    <div style="display:flex;gap:8px"><button class="btn btn-outline" onclick="closeTutup()">Tutup</button><button class="btn" onclick="simpanTutup()">Simpan</button></div>
+  </div>
+</div>
 <div id="lunasModal" style="display:none;position:fixed;inset:0;z-index:500;background:rgba(0,0,0,.45);align-items:center;justify-content:center;padding:20px">
   <div class="window" style="width:100%;max-width:340px;margin:0">
     <div class="window-title">💰 Lunasi Nota</div>
@@ -258,6 +273,7 @@ body.pr #digitalNota{display:none!important}body.pr #report{position:static!impo
       <div class="window-title">📊 Laporan Pembukuan</div>
       <select id="rPeriod" onchange="renderReport()"><option value="today">Hari ini</option><option value="week">Minggu ini</option><option value="month" selected>Bulan ini</option><option value="lastmonth">Bulan lalu</option><option value="custom">Kustom…</option></select>
       <div id="rCustom" style="display:none;gap:8px"><input id="rFrom" type="date" onchange="renderReport()"><input id="rTo" type="date" onchange="renderReport()"></div>
+      <button class="btn btn-small" onclick="openTutup()" style="width:100%;margin-top:8px">💵 Tutup Kas Harian</button>
     </div>
     <div id="reportBody" class="windows"></div>
     <div class="window noprint">
@@ -406,7 +422,62 @@ async function bootDB(){
     useLS=false;
   }catch(e){useLS=true;idbDb=null;console.warn('IndexedDB gagal, memakai localStorage:',e);}
 }
-const APP_VER='2026-12-15.1';
+const APP_VER='2026-12-17.1';
+const isLocked=n=>n.status==='diambil'&&totalOf(n)>0&&sisaOf(n)===0;
+const canDelete=n=>n.status!=='diambil'&&paysOf(n).reduce((x,p)=>x+p.jml,0)===0;
+function logN(n,a){if(!Array.isArray(n.log))n.log=[];n.log.push({t:Date.now(),a:a});if(n.log.length>60)n.log.shift();}
+function diffNota(o,n){
+  const d=[],lb={nama:'nama',hp:'HP',tanggal:'tanggal',estimasi:'estimasi',layanan:'layanan',catatan:'catatan'};
+  Object.keys(lb).forEach(k=>{if((o[k]||'')!==(n[k]||''))d.push(lb[k]+' "'+(o[k]||'-')+'" → "'+(n[k]||'-')+'"');});
+  if(o.status!==n.status)d.push('status '+statusLabel(o.status)+' → '+statusLabel(n.status));
+  const to=totalOf(o),tn=totalOf(n);
+  if(to!==tn)d.push('total '+rp(to)+' → '+rp(tn));
+  else if(JSON.stringify(o.items||[])!==JSON.stringify(n.items||[]))d.push('rincian item');
+  const po=paidOf(o,to),pn=paidOf(n,tn);if(po!==pn)d.push('dibayar '+rp(po)+' → '+rp(pn));
+  return d;
+}
+function fillLog(n){
+  const L=(n.log||[]).slice().reverse();
+  $('logWin').style.display=L.length?'':'none';
+  $('logList').innerHTML=L.map(x=>'<div><b>'+esc(new Date(x.t).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'}))+'</b> · '+esc(x.a)+'</div>').join('');
+}
+function jejakHapus(){
+  const L=(settings.delLog||[]).slice(-15).reverse();
+  alert(L.length?'Nota yang pernah dihapus (terbaru dulu):\n\n'+L.map(x=>new Date(x.t).toLocaleString('id-ID',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})+' · #'+(x.no||'-')+' '+x.nama+' · '+rp(x.total)).join('\n'):'Belum ada nota yang dihapus.');
+}
+function kasHari(tgl){
+  const m={cash:0,transfer:0,qris:0};
+  notas.filter(aktif).forEach(n=>paysOf(n).forEach(p=>{if(p.tgl===tgl)m[p.metode]=(m[p.metode]||0)+p.jml;}));
+  return{m,pg:exps.filter(e=>e.tgl===tgl).reduce((x,e)=>x+e.jml,0)};
+}
+function openTutup(){$('tkTgl').value=today();refreshTutup(true);$('tutupModal').style.display='flex';}
+function closeTutup(){$('tutupModal').style.display='none';}
+function refreshTutup(prefill){
+  const tgl=$('tkTgl').value||today(),TK=settings.tutupKas||[],ex=TK.find(x=>x.tgl===tgl);
+  const prev=TK.filter(x=>x.tgl<tgl).sort((a,b)=>b.tgl.localeCompare(a.tgl))[0];
+  if(prefill){
+    $('tkModal').value=ex?ex.modal:(prev&&prev.ditinggal!=null?prev.ditinggal:'');
+    $('tkFisik').value=ex?ex.fisik:'';$('tkTinggal').value=ex&&ex.ditinggal!=null?ex.ditinggal:'';$('tkCat').value=ex?(ex.catatan||''):'';
+  }
+  const k=kasHari(tgl),modal=parseFloat($('tkModal').value)||0,harap=modal+k.m.cash-k.pg,ft=$('tkFisik').value;
+  const row=(l,v,st)=>'<div'+(st?' style="'+st+'"':'')+'><span>'+l+'</span><span>'+v+'</span></div>';
+  let h=row('Cash masuk',rp(k.m.cash))+row('Transfer + QRIS (tidak di laci)',rp(k.m.transfer+k.m.qris))+row('Pengeluaran (dianggap tunai)','- '+rp(k.pg))+row('<b>Seharusnya cash di laci</b>','<b>'+rp(harap)+'</b>');
+  if(ft!==''){const sel=(parseFloat(ft)||0)-harap;h+=row('<b>Selisih</b>','<b>'+(sel>0?'+':'')+rp(sel)+(sel===0?' ✓':(sel>0?' (lebih)':' (kurang)'))+'</b>',sel===0?'color:#2e7d32':'color:#c2185b');}
+  $('tkInfo').innerHTML=h;
+  $('tkRiwayat').innerHTML=TK.length?'Penutupan terakhir:<br>'+TK.slice().sort((a,b)=>b.tgl.localeCompare(a.tgl)).slice(0,5).map(x=>esc(x.tgl)+': selisih '+(x.selisih>0?'+':'')+rp(x.selisih)).join('<br>'):'';
+}
+function simpanTutup(){
+  const tgl=$('tkTgl').value||today(),ft=$('tkFisik').value;
+  if(ft===''){alert('Isi uang cash fisik di laci dulu.');return;}
+  const k=kasHari(tgl),modal=parseFloat($('tkModal').value)||0,harap=modal+k.m.cash-k.pg,fisik=parseFloat(ft)||0,sel=fisik-harap;
+  if(sel!==0&&!confirm('Selisih '+rp(sel)+'. Tetap simpan penutupan kas?'))return;
+  const tg=$('tkTinggal').value;
+  const rec={tgl,modal,cash:k.m.cash,transfer:k.m.transfer,qris:k.m.qris,pengeluaran:k.pg,harap,fisik,selisih:sel,ditinggal:tg===''?null:(parseFloat(tg)||0),catatan:$('tkCat').value.trim(),t:Date.now()};
+  settings.tutupKas=(settings.tutupKas||[]).filter(x=>x.tgl!==tgl).concat([rec]).sort((a,b)=>a.tgl.localeCompare(b.tgl)).slice(-120);
+  saveSettingsData();closeTutup();
+  alert('Kas '+tgl+' tersimpan. '+(sel===0?'Selisih Rp 0 ✓':'Selisih '+rp(sel)));
+}
+
 let lastUpd=0;
 async function checkUpdate(force){
   if(!navigator.onLine||!/^https?:$/.test(location.protocol))return;
@@ -555,20 +626,21 @@ function doLunas(metode){
   n.pays=paysOf(n).map(x=>({...x})).concat([{tgl:today(),jml:r,metode}]);
   n.payAmount=t;n.payStatus='lunas';n.payMethod=metode;
   if(lunasCtx.ambil)n.status='diambil';
+  logN(n,'Lunas '+rp(r)+' via '+metode.toUpperCase()+(lunasCtx.ambil?'; status → Sudah Diambil':''));
   if(!saveNotas()){notas[i]=JSON.parse(snap);return;}
   closeLunas();renderList();
 }
 function setStatus(id,st,force){
   const n=notas.find(x=>x.id===id);if(!n)return;
   if(st==='diambil'&&!force&&sisaOf(n)>0){lunasi(id,true);return;}
-  const old=n.status;n.status=st;
-  if(!saveNotas()){n.status=old;return;}
+  const old=n.status;n.status=st;logN(n,'Status: '+statusLabel(old)+' → '+statusLabel(st));
+  if(!saveNotas()){n.status=old;n.log.pop();return;}
   renderList();
 }
 function setSiap(id){
   const n=notas.find(x=>x.id===id);if(!n)return;
-  const old=n.status;n.status='siap';
-  if(!saveNotas()){n.status=old;return;}
+  const old=n.status;n.status='siap';logN(n,'Status: '+statusLabel(old)+' → Siap Diambil (WA dibuka)');
+  if(!saveNotas()){n.status=old;n.log.pop();return;}
   renderList();
   const t=totalOf(n),r=Math.max(0,t-paidOf(n,t));
   const msg='Halo '+(n.nama||'Kak')+', cucian Anda di '+(settings.shopName||'laundry kami')+' sudah *selesai dan siap diambil*.\nTotal '+rp(t)+(r>0?', sisa bayar '+rp(r)+'.':' (sudah lunas).')+'\nTerima kasih 🙏';
@@ -579,7 +651,7 @@ function batalNota(){
   const a=prompt('Alasan membatalkan nota "'+(n.nama||'tanpa nama')+'"? (Nota tetap tersimpan, tapi tidak dihitung di laporan.)');
   if(a===null)return;
   const old=JSON.stringify(n);
-  n.status='batal';n.batalAlasan=a.trim();n.batalTgl=today();
+  n.status='batal';n.batalAlasan=a.trim();n.batalTgl=today();logN(n,'Dibatalkan: '+(n.batalAlasan||'tanpa alasan'));
   if(!saveNotas()){Object.assign(n,JSON.parse(old));return;}
   closeEditor();renderList();
 }
@@ -605,6 +677,7 @@ function newNota(){
   updateTotal();
   $('btnDelete').style.display='none';
   $('btnBatal').style.display='none';
+  $('logWin').style.display='none';
   onNama(false);
   editorDirty=false;
   document.getElementById('editor').classList.add('active');
@@ -613,6 +686,7 @@ function newNota(){
 function openEditor(id){
   const n=notas.find(x=>x.id===id);
   if(!n)return;
+  if(isLocked(n)&&!confirm('Nota ini sudah selesai (diambil dan lunas) dan terkunci. Buka untuk diubah? Perubahan akan dicatat di riwayat.'))return;
   currentId=id;
   currentPhoto=n.photo||'';
   document.getElementById('nama').value=n.nama||'';
@@ -623,7 +697,7 @@ function openEditor(id){
   document.getElementById('payAmount').value=n.payAmount||'';
   document.getElementById('payMethod').value=n.payMethod||'cash';
   document.getElementById('catatan').value=n.catatan||'';
-  fillLayanan(n.layanan);$('antar').value=n.antar||'';$('dTipe').value=n.dTipe||'rp';$('dVal').value=n.dVal||'';$('est').value=n.estimasi||'';estManual=!!n.estimasi;
+  fillLayanan(n.layanan||'');$('antar').value=n.antar||'';$('dTipe').value=n.dTipe||'rp';$('dVal').value=n.dVal||'';$('est').value=n.estimasi||'';estManual=!!n.estimasi;
   const container=document.getElementById('itemsContainer');
   container.innerHTML='';
   (n.items||[]).forEach(it=>addItem(it));
@@ -633,8 +707,9 @@ function openEditor(id){
   if(currentPhoto){prev.src=currentPhoto;prev.style.display='block';ph.style.display='none';}
   else{prev.style.display='none';ph.style.display='flex';}
   updateTotal();
-  $('btnDelete').style.display='';
+  $('btnDelete').style.display=canDelete(n)?'':'none';
   $('btnBatal').style.display=n.status==='batal'?'none':'';
+  fillLog(n);
   onNama(false);
   editorDirty=false;
   document.getElementById('editor').classList.add('active');
@@ -687,8 +762,9 @@ function fillLayanan(cur){
   const sel=$('layanan');sel.innerHTML='';
   const add=(v,t)=>{const o=document.createElement('option');o.value=v;o.textContent=t;sel.appendChild(o);};
   settings.layananList.forEach(x=>add(x.nama,x.nama));
+  add('','Tanpa layanan khusus');
   if(cur&&!settings.layananList.some(x=>x.nama===cur))add(cur,cur==='reguler'?'Reguler':(lyn(cur)||cur));
-  if(cur)sel.value=cur;
+  if(cur!==undefined)sel.value=cur;
 }
 function calcParts(){
   let gross=0;
@@ -826,8 +902,9 @@ async function saveNota(){
       catatan:$('catatan').value.trim(),items,photo:currentPhoto,pays,layanan:$('layanan').value,antar:cp.antar,eks:cp.eks,disc:cp.disc,dTipe:$('dTipe').value,dVal:parseFloat($('dVal').value)||0,estimasi:$('est').value
     };
     const snap=JSON.stringify(notas);
-    if(idx>=0)notas[idx]=nota;
-    else{settings.seq=(settings.seq||0)+1;nota.no=settings.seq;notas.push(nota);}
+    nota.log=idx>=0?(notas[idx].log||[]).slice():[];
+    if(idx>=0){const d=diffNota(notas[idx],nota);if(d.length)logN(nota,(isLocked(notas[idx])?'Kunci dibuka. ':'')+'Diubah: '+d.join('; '));notas[idx]=nota;}
+    else{settings.seq=(settings.seq||0)+1;nota.no=settings.seq;logN(nota,'Nota dibuat');notas.push(nota);}
     if(!saveNotas()){notas=JSON.parse(snap);if(idx<0)settings.seq--;return;}
     if(idx<0)saveSettingsData();
     closeEditor();renderList();
@@ -916,9 +993,12 @@ function cancelEditor(){
 function deleteNota(){
   const n=notas.find(x=>x.id===currentId);
   if(!n||!confirm('Hapus nota "'+(n.nama||'tanpa nama')+'"? Tidak bisa dibatalkan.'))return;
+  if(!canDelete(n)){alert('Nota ini sudah punya pembayaran atau sudah diambil, jadi tidak bisa dihapus. Gunakan Batalkan agar tetap tercatat.');return;}
   const snap=JSON.stringify(notas);
   notas=notas.filter(x=>x.id!==currentId);
   if(!saveNotas()){notas=JSON.parse(snap);return;}
+  settings.delLog=(settings.delLog||[]).concat([{t:Date.now(),no:n.no||'',nama:n.nama||'',total:totalOf(n)}]).slice(-200);
+  saveSettingsData();
   closeEditor();renderList();
 }
 
